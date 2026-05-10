@@ -1,0 +1,153 @@
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// SHARED DEFINITIONS
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+definition user {}
+definition flag {}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// CAVEATS
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+// PoA scope — what actions the attorney can perform
+caveat poa_scope(action string, allowed_actions list<string>) {
+    action in allowed_actions
+}
+
+// Delegation validity window — auto-expires delegates
+caveat delegation_window(request_time timestamp, valid_from timestamp, valid_until timestamp) {
+    request_time >= valid_from && request_time <= valid_until
+}
+
+// Ops consent — ops agent needs explicit customer consent
+caveat ops_consent(has_consent bool) {
+    has_consent == true
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// ACCOUNTS DOMAIN
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+definition account {
+    // ── Ownership ──
+    relation owner: user
+    relation holder: user
+
+    // ── Delegation ──
+    // View delegate: can view + contact bank. Cannot transact.
+    relation delegate_view: user | user with delegation_window
+
+    // Power of Attorney: elevated access, scope-dependent
+    relation attorney: user with poa_scope
+
+    // ── Operational ──
+    relation ops_agent: user with ops_consent
+
+    // ── State control ──
+    relation blocked: flag
+
+    // ── Helper permissions ──
+    permission viewer = holder + delegate_view + attorney + ops_agent
+    permission writer_base = holder + attorney + ops_agent
+    permission is_blocked = blocked
+
+    // ── Read permissions ──
+    permission can_view = viewer
+    permission can_view_documents = viewer
+    permission can_view_payments = viewer
+
+    // ── Write permissions (state-gated) ──
+    permission can_transact = writer_base - is_blocked
+    permission can_manage_payees = (holder + attorney + ops_agent) - is_blocked
+    permission can_cancel_scheduled = (holder + attorney + ops_agent) - is_blocked
+    permission can_freeze = (holder + attorney + ops_agent) - is_blocked
+    permission can_delegate = holder - is_blocked
+    permission can_manage_holders = holder - is_blocked
+    permission can_close = holder - is_blocked
+    permission can_open_account = holder - is_blocked
+
+    // ── Servicing ──
+    permission can_contact_bank = viewer
+    permission can_complete_kyc = (attorney + ops_agent) - is_blocked
+    permission can_update_profile = attorney - is_blocked
+    permission can_configure_notifications = viewer
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// PAYMENTS DOMAIN
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+definition payment {
+    relation source_account: account
+    relation initiator: user
+
+    permission can_initiate_fps = source_account->can_transact
+    permission can_initiate_onus = source_account->can_transact
+    permission can_setup_payee = source_account->can_manage_payees
+    permission can_setup_dd = source_account->can_manage_payees
+    permission can_cancel_so = source_account->can_cancel_scheduled
+    permission can_cancel_dd = source_account->can_manage_payees
+    permission can_modify_limits = source_account->can_freeze
+    permission can_approve_online_card = source_account->can_transact
+    permission can_view_upcoming = source_account->can_view_payments
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// CARDS DOMAIN
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+definition card {
+    relation account: account
+    relation card_holder: user
+
+    // Read
+    permission can_view_card = account->viewer
+    permission can_view_fp_card = account->attorney
+
+    // Write — state-gated
+    permission can_freeze_card = (account->holder + account->ops_agent) - account->is_blocked
+    permission can_change_pin = account->holder - account->is_blocked
+    permission can_change_controls = (account->holder + account->attorney) - account->is_blocked
+    permission can_report_lost = (account->holder + account->attorney + account->ops_agent) - account->is_blocked
+    permission can_request_replacement = (account->holder + account->attorney + account->ops_agent) - account->is_blocked
+    permission can_set_limits = (account->holder + account->attorney) - account->is_blocked
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// COMMUNICATIONS DOMAIN
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+definition communication {
+    relation account: account
+
+    // All viewers can communicate
+    permission can_view_documents = account->viewer
+    permission can_send_message = account->viewer
+    permission can_initiate_case = account->viewer
+    permission can_configure_notifications = account->viewer
+    permission can_receive_notifications = account->viewer
+
+    // Personal — not delegated
+    permission can_view_security_alerts = account->holder
+    permission can_configure_spend_scope = account->viewer
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// CUSTOMER MANAGEMENT DOMAIN
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+definition customer {
+    relation account: account
+
+    // Own profile — not delegated
+    permission can_view_own_profile = account->holder
+    permission can_update_own_contact = account->holder
+
+    // First Party profile — PoA only
+    permission can_view_fp_profile = (account->attorney + account->ops_agent) - account->is_blocked
+    permission can_update_fp_contact = account->attorney - account->is_blocked
+    permission can_complete_kyc = (account->attorney + account->ops_agent) - account->is_blocked
+    permission can_view_kyc_status = (account->holder + account->attorney + account->ops_agent) - account->is_blocked
+    permission can_manage_nominee = account->holder - account->is_blocked
+    permission can_view_vulnerability_flags = account->ops_agent - account->is_blocked
+}

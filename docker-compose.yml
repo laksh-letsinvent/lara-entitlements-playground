@@ -1,0 +1,144 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: spicedb
+      POSTGRES_PASSWORD: spicedb_password
+      POSTGRES_DB: spicedb
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U spicedb"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    networks:
+      - playground
+
+  spicedb-migrate:
+    image: authzed/spicedb:latest
+    command:
+      - migrate
+      - head
+      - --datastore-engine=postgres
+      - --datastore-conn-uri=postgres://spicedb:spicedb_password@postgres:5432/spicedb?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: on-failure
+    networks:
+      - playground
+
+  spicedb:
+    image: authzed/spicedb:latest
+    command:
+      - serve
+      - --grpc-preshared-key=entitlements-playground-dev-key
+      - --datastore-engine=postgres
+      - --datastore-conn-uri=postgres://spicedb:spicedb_password@postgres:5432/spicedb?sslmode=disable
+      - --grpc-addr=:50051
+      - --http-addr=:8080
+      - --log-level=info
+    ports:
+      - "50051:50051"
+      - "8080:8080"
+    depends_on:
+      spicedb-migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - playground
+
+  gateway:
+    build: ./gateway
+    ports:
+      - "8000:8000"
+    environment:
+      - SPICEDB_ENDPOINT=spicedb:50051
+      - SPICEDB_KEY=entitlements-playground-dev-key
+      - SCHEMA_PATH=/app/schema.zed
+    volumes:
+      - ./spicedb/schema.zed:/app/schema.zed:ro
+    depends_on:
+      - spicedb
+      - postgres
+    restart: on-failure
+    networks:
+      - playground
+
+  accounts-service:
+    build: ./services
+    command: uvicorn accounts_service:app --host 0.0.0.0 --port 8001 --reload
+    ports:
+      - "8001:8001"
+    environment:
+      - GATEWAY_URL=http://gateway:8000
+      - SERVICE_NAME=accounts-service
+    volumes:
+      - ./services:/app
+    depends_on:
+      - gateway
+    restart: on-failure
+    networks:
+      - playground
+
+  payments-service:
+    build: ./services
+    command: uvicorn payments_service:app --host 0.0.0.0 --port 8002 --reload
+    ports:
+      - "8002:8002"
+    environment:
+      - GATEWAY_URL=http://gateway:8000
+      - SERVICE_NAME=payments-service
+    volumes:
+      - ./services:/app
+    depends_on:
+      - gateway
+    restart: on-failure
+    networks:
+      - playground
+
+  cards-service:
+    build: ./services
+    command: uvicorn cards_service:app --host 0.0.0.0 --port 8003 --reload
+    ports:
+      - "8003:8003"
+    environment:
+      - GATEWAY_URL=http://gateway:8000
+      - SERVICE_NAME=cards-service
+    volumes:
+      - ./services:/app
+    depends_on:
+      - gateway
+    restart: on-failure
+    networks:
+      - playground
+
+  dashboard:
+    build:
+      context: ./dashboard
+      args:
+        VITE_GATEWAY_URL: http://77.42.46.176:8000
+        VITE_ACCOUNTS_URL: http://77.42.46.176:8001
+        VITE_PAYMENTS_URL: http://77.42.46.176:8002
+        VITE_CARDS_URL: http://77.42.46.176:8003
+    ports:
+      - "3000:80"
+    depends_on:
+      - gateway
+      - accounts-service
+      - payments-service
+      - cards-service
+    networks:
+      - playground
+
+networks:
+  playground:
+    driver: bridge
+
+volumes:
+  postgres_data:
